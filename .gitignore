@@ -1,0 +1,8 @@
+# Entorno virtual de Python
+venv/
+
+# Archivo de secretos de Streamlit
+.streamlit/secrets.toml
+
+# Archivos de cache de Python
+__pycache__/
