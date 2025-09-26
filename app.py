@@ -1,122 +1,198 @@
 import streamlit as st
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timedelta
 
-# --- Configuración de la Página ---
-st.set_page_config(page_title="Dashboard de Ventas", page_icon="📈", layout="wide")
-
-# --- Cuerpo Principal del Dashboard ---
-st.title("📈 Dashboard de Análisis de Ventas - Madame Sucrée")
-st.write("Sube el reporte de ventas de Siigo para visualizar los análisis.")
-
-# --- Barra Lateral ---
-st.sidebar.header("Carga de Datos")
-uploaded_file = st.sidebar.file_uploader(
-    "Sube tu reporte (Excel o CSV)",
-    type=['xlsx', 'csv']
+# --- Page Configuration ---
+st.set_page_config(
+    page_title="Dashboard de Ventas - Madame Sucrée",
+    page_icon="🍰",
+    layout="wide"
 )
 
-# --- La aplicación solo se ejecuta si se sube un archivo ---
-if uploaded_file is not None:
+# --- Data Loading and Caching ---
+@st.cache_data
+def load_data(filepath="Ventas23_24_25.xlsx"):
+    """
+    Loads, cleans, and transforms the sales data from a local Excel file.
+    This function is cached to improve performance.
+    """
     try:
-        # --- Carga y Limpieza de Datos ---
-        if uploaded_file.name.endswith('.xlsx'):
-            df_raw = pd.read_excel(uploaded_file)
+        # UPDATED: Reading the .xlsx file directly as per your working code
+        df = pd.read_excel(filepath, engine='openpyxl')
+    except FileNotFoundError:
+        st.error(f"Error: El archivo '{filepath}' no fue encontrado. Asegúrate de que esté en la misma carpeta que el script.")
+        return pd.DataFrame()
+
+    # --- 1. Explicit Column Renaming ---
+    # We map the exact original column names to the names we will use in the code.
+    rename_map = {
+        'Fecha_creacion': 'date',
+        'Categoria': 'category',
+        'Nombre': 'product_name',
+        'Nombre tercero': 'customer_name',
+        'Cantidad': 'quantity',
+        'Venta_neta': 'net_sale'
+    }
+    df.rename(columns=rename_map, inplace=True)
+
+    # --- 2. Data Type Conversion ---
+    df['date'] = pd.to_datetime(df['date'], dayfirst=True, errors='coerce')
+    
+    numeric_cols = ['quantity', 'net_sale']
+    for col in numeric_cols:
+        if col in df.columns:
+            # Convert to string first to handle mixed types, then replace comma
+            df[col] = pd.to_numeric(df[col].astype(str).str.replace(',', ''), errors='coerce')
+
+    # Drop rows where critical conversions failed
+    df.dropna(subset=['date', 'net_sale', 'quantity'], inplace=True)
+    
+    # --- 3. Feature Engineering ---
+    df['year'] = df['date'].dt.year
+    df['month'] = df['date'].dt.to_period('M')
+    df['week'] = df['date'].dt.to_period('W')
+    
+    return df
+
+# --- Main App ---
+df = load_data()
+
+if not df.empty:
+    # --- Sidebar Filters ---
+    st.sidebar.image("https://placehold.co/300x100/f8c8dc/4a4a4a?text=Madame+Sucr%C3%A9e&font=raleway", use_column_width=True)
+    st.sidebar.title("Filtros del Dashboard")
+
+    timeframe = st.sidebar.radio(
+        "Selecciona un Período de Análisis:",
+        ('Últimos 7 días', 'Este Mes', 'Últimos 30 días'),
+        horizontal=True
+    )
+
+    # --- Date Calculation Logic ---
+    today = datetime.now()
+    if timeframe == 'Últimos 7 días':
+        start_date = today - timedelta(days=7)
+    elif timeframe == 'Este Mes':
+        start_date = today.replace(day=1)
+    else: # Últimos 30 días
+        start_date = today - timedelta(days=30)
+    
+    end_date = today
+    
+    start_date_ly = start_date - timedelta(days=365)
+    end_date_ly = end_date - timedelta(days=365)
+
+    df_current = df[(df['date'] >= start_date) & (df['date'] <= end_date)]
+    df_last_year = df[(df['date'] >= start_date_ly) & (df['date'] <= end_date_ly)]
+
+    # --- Dashboard Layout (Tabs) ---
+    tab1, tab2, tab3 = st.tabs(["**Resumen General 📈**", "**Análisis de 'Cash Cows' 🍰**", "**Clientes Clave 👥**"])
+    
+    # --- TAB 1: General Summary ---
+    with tab1:
+        st.header(f"Resumen de Rendimiento: {timeframe}")
+        st.markdown(f"Análisis del **{start_date.strftime('%d de %b, %Y')}** al **{end_date.strftime('%d de %b, %Y')}**.")
+
+        sales_current = df_current['net_sale'].sum()
+        sales_ly = df_last_year['net_sale'].sum()
+        sales_delta = ((sales_current - sales_ly) / sales_ly) * 100 if sales_ly > 0 else 100
+
+        units_current = df_current['quantity'].sum()
+        units_ly = df_last_year['quantity'].sum()
+        units_delta = ((units_current - units_ly) / units_ly) * 100 if units_ly > 0 else 100
+        
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric(label=f"Ventas Netas ({timeframe})", value=f"${sales_current:,.0f}", delta=f"{sales_delta:.1f}% vs. año anterior")
+        with col2:
+            st.metric(label=f"Unidades Vendidas ({timeframe})", value=f"{units_current:,.0f}", delta=f"{units_delta:.1f}% vs. año anterior")
+
+        if sales_delta < 0:
+            st.warning(f"**Llamado a la Acción:** Estamos un {abs(sales_delta):.1f}% por debajo del año pasado. Es momento de impulsar las ventas de nuestros productos estrella y contactar a clientes clave.")
         else:
-            df_raw = pd.read_csv(uploaded_file)
+            st.success(f"**¡Excelente Rendimiento!** Superamos en un {sales_delta:.1f}% al año pasado. Mantengamos el impulso y exploremos nuevas oportunidades.")
         
-        st.sidebar.success("¡Archivo cargado y procesado!")
+        st.subheader("Tendencia Diaria de Ventas Netas")
+        daily_sales_current = df_current.groupby(df_current['date'].dt.date)['net_sale'].sum().rename("Periodo Actual")
+        daily_sales_ly = df_last_year.groupby(df_last_year['date'].dt.date)['net_sale'].sum()
+        daily_sales_ly.index = daily_sales_ly.index + pd.DateOffset(years=1)
+        daily_sales_ly = daily_sales_ly.rename("Año Anterior")
         
-        # --- Normalización de Datos (MAPEADO CON LAS NUEVAS COLUMNAS) ---
-        column_mapping = {
-            'Fecha': 'date',
-            'Cliente': 'customer_name',
-            'Nombre producto': 'product_name',
-            'Grupo inventario': 'inventory_group',
-            'Cantidad vendida': 'quantity_sold',
-            'Total': 'total'
-        }
-        df = df_raw.rename(columns=column_mapping)
+        trend_df = pd.concat([daily_sales_current, daily_sales_ly], axis=1)
+        st.line_chart(trend_df)
+    
+    # --- TAB 2: Cash Cow Analysis ---
+    with tab2:
+        st.header("Análisis de 'Cash Cows': TORTAS")
+        st.markdown("Nuestra categoría 'Tortas' es el motor de ingresos. Monitorea su rendimiento semanal y ¡vamos por el récord!")
         
-        # Limpieza de datos
-        # Convertimos columnas a los tipos correctos, manejando errores
-        df['date'] = pd.to_datetime(df['date'], format='%Y', errors='coerce')
-        df['total'] = pd.to_numeric(df['total'].astype(str).str.replace(',', ''), errors='coerce')
-        df['quantity_sold'] = pd.to_numeric(df['quantity_sold'], errors='coerce')
+        df_tortas = df[df['category'] == 'Tortas']
         
-        # Eliminamos filas donde la limpieza haya fallado en columnas críticas
-        df.dropna(subset=['date', 'total', 'quantity_sold'], inplace=True)
-
-        if df.empty:
-            st.error("Alerta: Después de la limpieza, no quedaron datos válidos. Revisa el archivo original.")
-        else:
-            # --- Filtros de Fecha para Análisis YoY ---
-            st.sidebar.markdown("---")
-            st.sidebar.header("Análisis de Período")
-
-            today = datetime.now().date()
-            start_of_year = today.replace(month=1, day=1)
-
-            start_date = st.sidebar.date_input('Fecha de Inicio', value=start_of_year)
-            end_date = st.sidebar.date_input('Fecha de Fin', value=today)
+        if not df_tortas.empty:
+            weekly_units_tortas = df_tortas.groupby('week')['quantity'].sum()
+            record_semanal = weekly_units_tortas.max() if not weekly_units_tortas.empty else 0
             
-            # --- Lógica de Cálculo YoY ---
-            df_current_period = df[(df['date'].dt.date >= start_date) & (df['date'].dt.date <= end_date)]
+            # FIXED: Convert 'today' to a Pandas Timestamp before using .to_period()
+            current_week_period = pd.Timestamp(today).to_period('W')
+            unidades_semana_actual = weekly_units_tortas.get(current_week_period, 0)
 
-            start_date_previous = start_date.replace(year=start_date.year - 1)
-            end_date_previous = end_date.replace(year=end_date.year - 1)
+            progreso = (unidades_semana_actual / record_semanal) * 100 if record_semanal > 0 else 0
 
-            df_previous_period = df[(df['date'].dt.date >= start_date_previous) & (df['date'].dt.date <= end_date_previous)]
-
-            total_revenue_current = df_current_period['total'].sum()
-            total_revenue_previous = df_previous_period['total'].sum()
-
-            yoy_growth = 0
-            if total_revenue_previous > 0:
-                yoy_growth = ((total_revenue_current - total_revenue_previous) / total_revenue_previous) * 100
-            
-            # --- Visualización del Dashboard ---
-            st.markdown("### Métricas de Crecimiento (Año vs. Año)")
-            st.info(f"Comparando {start_date.strftime('%d/%m/%Y')} - {end_date.strftime('%d/%m/%Y')} contra el año anterior.")
-
-            col1, col2, col3 = st.columns(3)
+            col1, col2 = st.columns([1, 2])
             with col1:
-                st.metric(
-                    label="Ingresos del Período Actual",
-                    value=f"${total_revenue_current:,.0f}",
-                    delta=f"{yoy_growth:.1f}%"
-                )
+                st.metric(label="Récord Semanal a Batir (Unidades)", value=f"{record_semanal:,.0f}")
+                st.metric(label="Unidades Vendidas esta Semana", value=f"{unidades_semana_actual:,.0f}")
+            
             with col2:
-                st.metric(label="Ingresos del Período Anterior", value=f"${total_revenue_previous:,.0f}")
-            with col3:
-                st.metric(label="Total Unidades Vendidas (Actual)", value=f"{df_current_period['quantity_sold'].sum():,.0f}")
+                st.write(f"**Progreso para romper el récord esta semana:**")
+                st.progress(int(progreso))
+                if progreso >= 100:
+                    st.balloons()
+                    st.success("¡FELICIDADES! ¡Se ha roto un nuevo récord semanal!")
+                elif record_semanal > 0 :
+                    st.info(f"Faltan **{int(record_semanal - unidades_semana_actual)}** unidades para un nuevo récord.")
+
+            st.subheader(f"Top 10 Tortas más vendidas ({timeframe})")
+            top_tortas = df_current[df_current['category'] == 'Tortas'].groupby('product_name')['quantity'].sum().nlargest(10)
+            st.bar_chart(top_tortas)
+        else:
+            st.warning("No se encontraron datos para la categoría 'Tortas' en el archivo.")
+
+    # --- TAB 3: Key Customer Analysis ---
+    with tab3:
+        st.header("Análisis de Clientes Clave")
+        top_20_customers = df['customer_name'].value_counts().nlargest(20).index.tolist()
+        
+        selected_customers = st.multiselect(
+            "Selecciona clientes para analizar:",
+            options=top_20_customers,
+            default=top_20_customers[:5]
+        )
+        
+        if selected_customers:
+            df_cust_current = df_current[df_current['customer_name'].isin(selected_customers)]
+            df_cust_ly = df_last_year[df_last_year['customer_name'].isin(selected_customers)]
             
-            st.markdown("---")
+            sales_cust_current = df_cust_current['net_sale'].sum()
+            sales_cust_ly = df_cust_ly['net_sale'].sum()
+            cust_delta = ((sales_cust_current - sales_cust_ly) / sales_cust_ly) * 100 if sales_ly > 0 else 100
             
-            # --- NUEVOS GRÁFICOS PARA TOMA DE DECISIONES ---
-            st.markdown("### Análisis de Producto y Categoría (Período Actual)")
-
-            col_charts1, col_charts2 = st.columns(2)
-            with col_charts1:
-                st.markdown("#### Ventas por Grupo de Inventario")
-                sales_by_group = df_current_period.groupby('inventory_group')['total'].sum().sort_values(ascending=False)
-                st.bar_chart(sales_by_group, use_container_width=True)
-
-            with col_charts2:
-                st.markdown("#### Top 10 Productos más Vendidos (por Ingresos)")
-                top_products_revenue = df_current_period.groupby('product_name')['total'].sum().nlargest(10)
-                st.bar_chart(top_products_revenue, use_container_width=True)
-
-            # Tabla de detalle
-            st.markdown("---")
-            st.subheader("Detalle de Ventas (Período Actual)")
+            participation = (sales_cust_current / df_current['net_sale'].sum()) * 100 if df_current['net_sale'].sum() > 0 else 0
             
-            # Mostramos las columnas más relevantes
-            display_columns = [
-                'date', 'customer_name', 'product_name', 
-                'inventory_group', 'quantity_sold', 'total'
-            ]
-            st.dataframe(df_current_period[display_columns])
+            col1, col2 = st.columns(2)
+            with col1:
+                st.metric(label=f"Ventas de Clientes Seleccionados ({timeframe})", value=f"${sales_cust_current:,.0f}", delta=f"{cust_delta:.1f}% vs. año anterior")
+            with col2:
+                st.metric(label="% de Participación en Ventas Totales", value=f"{participation:.1f}%")
+            
+            st.subheader("Tendencia de Compra Mensual (Últimos 12 Meses)")
+            df_last_12m = df[df['date'] >= (today - timedelta(days=365))]
+            df_cust_trend = df_last_12m[df_last_12m['customer_name'].isin(selected_customers)]
+            monthly_cust_trend = df_cust_trend.groupby('month')['net_sale'].sum()
+            st.area_chart(monthly_cust_trend)
+        else:
+            st.info("Selecciona al menos un cliente para ver el análisis.")
 
-    except Exception as e:
-        st.error(f"Ocurrió un error al procesar el archivo: {e}")
+else:
+    st.warning("No se pudieron cargar los datos. Por favor, verifica el archivo Excel.")
+
